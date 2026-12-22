@@ -19,37 +19,100 @@ const row = (surface: 'desktop' | 'vscode' | 'mobile', props: object) =>
   }) as const
 const box = (svg: string) => svg.match(/viewBox="[^"]*" width="\d+" height="\d+"/)?.[0]
 
-for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
-  test(`${surface}: dots, then the picture, in a card of one size`, async ($, on) => {
-    on('fs.read', () => ({ value: { base64: 'QUJD' } }) as never)
-    const running = await $.ui.mount(row(surface, { isRunning: true }))
-    const before = (await running.find({ type: 'Svg' }))!.props.source as string
-    expect(before.includes('Generating image…')).toBe(true)
-    expect(before.length < 131072).toBe(true)
-    await running.unmount()
+const DRAWING =
+  '<svg viewBox="0 0 1024 1024" data-finish="painted"><rect width="1024" height="1024" fill="#9ab"/><path d="M300 300L700 300L700 700L300 700Z" fill="#c63" data-fur="30" data-lie="0,1"/><g id="crisp"><circle cx="500" cy="500" r="20"/></g></svg>'
+const PNG =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+const answer = (text: string) => ({ isAnswered: true, text, usage: {}, model: 'x' })
 
-    const done = await $.ui.mount(row(surface, { output: 'done' }))
-    const after = (await done.find({ type: 'Svg' }))!.props.source as string
-    expect(after.includes('data:image/jpeg;base64,QUJD')).toBe(true)
-    expect(box(after)).toBe(box(before))
-    await done.unmount()
+/** Files in memory, a home folder, and a model that says `reply`. */
+function world(on: any, reply: unknown, hasNode = true) {
+  on('ui.log', (_: unknown, e: any) => ({ value: undefined }))
+  const files = new Map<string, any>()
+  mock.env(on, { HOME: '/home/me' })
+  on('clock.sleep', () => ({ value: undefined }) as never)
+  on('clock.after', () => ({ value: undefined }) as never)
+  on('clock.now', () => ({ value: 1798000000000 }) as never)
+  const asked: any[] = []
+  on('process.run', (_: unknown, e: any) => {
+    if (!hasNode) throw new Error('ENOENT')
+    expect(JSON.stringify(e.argv).includes('<svg')).toBe(false)
+    files.set(e.argv[2], { base64: PNG })
+    return { value: { exitCode: 0, stdout: JSON.stringify({ reveal: '/9j/AA', card: '/9j/BB' }), stderr: '' } }
   })
+  on('session.model', () => ({ value: 'opus' }))
+  on('model.complete', (_: unknown, e: any) => (asked.push(e), { value: reply }))
+  on('fs.exists', (_: unknown, e: any) => ({ value: files.has(e.path) }))
+  on('fs.write', (_: unknown, e: any) => (files.set(e.path, e.data ?? e.content ?? e.text ?? (e.base64 && { base64: e.base64 })), { value: { isSet: true, version: 1 } }))
+  on('fs.read', (_: unknown, e: any) => {
+    if (!files.has(e.path)) throw new Error('ENOENT')
+    return { value: files.get(e.path) }
+  })
+  return { files, asked }
 }
+const draw = ($: any, input: object, id = 'call-1') => $.tool.call({ tool: TOOL, tool_use_id: id, ...input })
+const sourceOf = async (ui: any) => (await ui.find({ type: 'Svg' }))!.props.source as string
+
+test('a request becomes a PNG and the same card shows it', async ($, on) => {
+  const { files, asked } = world(on, answer(DRAWING))
+  const said = JSON.stringify(await draw($, { prompt: 'a fox in the snow' }))
+  expect(said.includes('on screen')).toBe(true)
+  expect(asked.length).toBe(1)
+  const path = [...files.keys()].find(name => name.endsWith('.png'))!
+  expect(/^\/home\/me\/\.claude\/monet\/images\/\d{4}-\d\d-\d\d-fox-snow\.png$/.test(path)).toBe(true)
+  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+    const running = await $.ui.mount(row(surface, { isRunning: true }))
+    const before = await sourceOf(running)
+    await running.unmount()
+    const done = await $.ui.mount(row(surface, { output: 'done' }))
+    const after = await sourceOf(done)
+    await done.unmount()
+    expect(before.includes('Generating image…')).toBe(true)
+    expect(after.includes('data:image/jpeg;base64,/9j/')).toBe(true)
+    expect(after.length <= 131072 && before.length <= 131072).toBe(true)
+    expect(box(after)).toBe(box(before))
+  }
+})
+
+test('an edit sends the last drawing back and never overwrites', async ($, on) => {
+  const { files, asked } = world(on, answer(DRAWING))
+  await draw($, { prompt: 'a fox', aspect: 'square' })
+  await draw($, { prompt: 'a fox', edit_last: true }, 'call-2')
+  expect(JSON.stringify(asked[1]).includes('data-fur')).toBe(true)
+  expect([...files.keys()].filter(name => name.endsWith('.png')).length).toBe(2)
+})
+
+const failures: [string, unknown, string][] = [
+  ['a usage limit', { isAnswered: false, reason: 'api-error', status: 429, usage: {} }, 'usage limit'],
+  ['no connection', { isAnswered: false, reason: 'api-error', usage: {} }, 'could not be reached'],
+  ['a timeout', { isAnswered: false, reason: 'aborted', usage: {} }, 'took too long'],
+  ['a reply with no drawing', answer('Sorry, no.'), 'came back broken'],
+]
+for (const [name, reply, words] of failures)
+  test(`${name} is one sentence in the card, asked once, nothing saved`, async ($, on) => {
+    const { files, asked } = world(on, reply)
+    const said = JSON.stringify(await draw($, { prompt: 'a fox' }))
+    expect(said.includes(words)).toBe(true)
+    expect(asked.length).toBe(1)
+    expect([...files.keys()].filter(name => name.endsWith('.png')).length).toBe(0)
+    const ui = await $.ui.mount(row('desktop', { isErrored: true, output: said }))
+    const source = await sourceOf(ui)
+    expect(source.includes(words) && !source.includes('<image')).toBe(true)
+    await ui.unmount()
+  })
 
 test('stopping shows Stopped in the same card', async $ => {
   const ui = await $.ui.mount(row('desktop', { isErrored: true, isInterrupted: true }))
-  const source = (await ui.find({ type: 'Svg' }))!.props.source as string
-  expect(source.includes('>Stopped<')).toBe(true)
-  expect(source.includes('<image')).toBe(false)
+  expect((await sourceOf(ui)).includes('>Stopped<')).toBe(true)
   await ui.unmount()
 })
 
-test('the tool waits, then answers without claiming a picture was made', async ($, on) => {
-  const clock = mock.clock(on)
-  const call = $.tool.call({ tool: TOOL, tool_use_id: 'call-1', prompt: 'a fox' } as never)
-  await clock.advance(5000)
-  const answer = JSON.stringify(await call)
-  expect(answer.includes('No image was generated')).toBe(true)
+test('the terminal draws the picture with Image', async ($, on) => {
+  const { files } = world(on, answer(DRAWING))
+  await draw($, { prompt: 'a fox' })
+  const ui = await $.ui.mount({ ...row('desktop', { output: 'done' }), surface: 'terminal' } as const)
+  expect(await ui.find({ type: 'Image' })).toBeDefined()
+  await ui.unmount()
 })
 
 test("another tool's row is left alone", async ($, on) => {
@@ -59,13 +122,6 @@ test("another tool's row is left alone", async ($, on) => {
   })
   const ui = await $.ui.mount(row('desktop', { tool: 'Bash', input: { command: 'ls' } }))
   expect(await ui.find({ type: 'Svg' })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('the terminal draws the picture with Image', async ($, on) => {
-  on('fs.read', () => ({ value: { base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' } }) as never)
-  const ui = await $.ui.mount({ ...row('desktop', { output: 'done' }), surface: 'terminal' } as const)
-  expect(await ui.find({ type: 'Image' })).toBeDefined()
   await ui.unmount()
 })
 

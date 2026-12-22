@@ -3,7 +3,7 @@ import { readFileSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dots, notice, picture, reveal } from '../hooks/card.ts'
 const { chromium } = createRequire(import.meta.url)('playwright')
-const S = { width: 480, height: 480 }, b64 = n => readFileSync(new URL(`../assets/sample-${n}.jpg`, import.meta.url)).toString('base64')
+const S = { width: 480, height: 480 }, b64 = n => readFileSync(new URL(`./sample/sample-${n}.jpg`, import.meta.url)).toString('base64')
 const D = dots(S, 'Generating image…', 'Still painting…'), R = reveal(S, b64('reveal')), P = picture(S, b64('card'))
 console.log('characters', { dots: D.length, reveal: R.length, picture: P.length })
 const shots = [['dots', D, 800], ['dots', D, 2600], ['late', D, 21000], ['reveal', R, 120], ['reveal', R, 330], ['reveal', R, 560], ['picture', P, 0], ['stopped', notice(S, 'Stopped'), 0]]

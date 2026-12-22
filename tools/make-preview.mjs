@@ -1,7 +1,7 @@
 // A page that plays the card as the conversation shows it: out/card-preview.html
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dots, picture, reveal } from '../hooks/card.ts'
-const S = { width: 480, height: 480 }, b64 = n => readFileSync(new URL(`../assets/sample-${n}.jpg`, import.meta.url)).toString('base64')
+const S = { width: 480, height: 480 }, b64 = n => readFileSync(new URL(`./sample/sample-${n}.jpg`, import.meta.url)).toString('base64')
 const steps = [dots(S, 'Generating image…', 'Still painting…'), reveal(S, b64('reveal')), picture(S, b64('card'))].map(s => '<style>body{margin:0}svg{display:block;width:100%;height:auto}</style>' + s)
 mkdirSync(new URL('out/', import.meta.url), { recursive: true })
 writeFileSync(new URL('out/card-preview.html', import.meta.url), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Claude Monet card</title>

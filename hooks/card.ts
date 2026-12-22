@@ -7,6 +7,7 @@ const CELL = 20
 const NEUTRAL = '#8b8d94'
 const TINTS = ['#5B7FA6', '#9A8BC0', '#E3A6B4']
 export const REVEAL_MS = 1000
+export const SOURCE_LIMIT = 131072
 
 const escape = (text: string) =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -71,10 +72,14 @@ export function reveal(size: Size, jpeg: string) {
   return `${open(size)}<style>circle{fill:#fff;transform-box:fill-box;transform-origin:center;animation:grow .42s cubic-bezier(.3,0,.2,1) both}@keyframes grow{from{transform:scale(.13)}}.ink{animation:fade .55s ease-out both}@keyframes fade{to{opacity:0}}@media (prefers-reduced-motion:reduce){circle,.ink{animation-duration:.01s;animation-delay:0s!important}}</style><defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="${width}" height="${height}">${circles}</mask><clipPath id="c"><rect width="${width}" height="${height}" rx="16"/></clipPath></defs>${panel(size)}<g clip-path="url(#c)"><g mask="url(#m)"><image width="${width}" height="${height}" href="data:image/jpeg;base64,${jpeg}"/><rect class="ink" width="${width}" height="${height}" fill="${NEUTRAL}"/></g></g></svg>`
 }
 
+/** How many base64 characters of picture fit beside the reveal's dots. */
+export const revealRoom = (size: Size) => SOURCE_LIMIT - reveal(size, '').length - 64
+export const pictureRoom = (size: Size) => SOURCE_LIMIT - picture(size, '').length - 64
+
 /** The finished card. */
 export function picture(size: Size, jpeg: string) {
   const { width, height } = size
-  return `${open(size)}<defs><clipPath id="c"><rect width="${width}" height="${height}" rx="16"/></clipPath></defs><image clip-path="url(#c)" width="${width}" height="${height}" preserveAspectRatio="xMidYMid meet" href="data:image/jpeg;base64,${jpeg}"/></svg>`
+  return `${open(size)}<defs><clipPath id="c"><rect width="${width}" height="${height}" rx="16"/></clipPath></defs>${panel(size)}<image clip-path="url(#c)" width="${width}" height="${height}" preserveAspectRatio="xMidYMid meet" href="data:image/jpeg;base64,${jpeg}"/></svg>`
 }
 
 /** The same card with one plain sentence in it. */
