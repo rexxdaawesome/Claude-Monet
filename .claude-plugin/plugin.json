@@ -1,0 +1,7 @@
+{
+  "name": "monet",
+  "displayName": "Claude Monet",
+  "version": "0.1.0",
+  "description": "Ask for a picture and watch it appear in the conversation.",
+  "types": "./types/index.d.ts"
+}

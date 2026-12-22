@@ -1,0 +1,1 @@
+{"name":"claude-monet-tools","private":true,"type":"module","scripts":{"sample":"node make-sample.mjs"},"devDependencies":{"@resvg/resvg-wasm":"2.6.2","jpeg-js":"^0.4.4"}}
