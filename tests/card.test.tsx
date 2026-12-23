@@ -38,7 +38,7 @@ function world(on: any, reply: unknown, hasNode = true) {
     if (!hasNode) throw new Error('ENOENT')
     expect(JSON.stringify(e.argv).includes('<svg')).toBe(false)
     files.set(e.argv[2], { base64: PNG })
-    return { value: { exitCode: 0, stdout: JSON.stringify({ reveal: '/9j/AA', card: '/9j/BB' }), stderr: '' } }
+    return { value: { exitCode: 0, stdout: JSON.stringify({ art: '<circle id="ball" r="9"/>' }), stderr: '' } }
   })
   on('session.model', () => ({ value: 'opus' }))
   on('model.complete', (_: unknown, e: any) => (asked.push(e), { value: reply }))
@@ -68,7 +68,7 @@ test('a request becomes a PNG and the same card shows it', async ($, on) => {
     const after = await sourceOf(done)
     await done.unmount()
     expect(before.includes('Generating image…')).toBe(true)
-    expect(after.includes('data:image/jpeg;base64,/9j/')).toBe(true)
+    expect(after.includes('id="ball"') && !/<image|data:/.test(after)).toBe(true)
     expect(after.length <= 131072 && before.length <= 131072).toBe(true)
     expect(box(after)).toBe(box(before))
   }
@@ -146,4 +146,15 @@ test('no result block, and a group holding our call unfolds', async ($, on) => {
     await group.unmount()
   }
   expect(seen).toEqual([true, false])
+})
+
+test('the card is large, at the left edge, and holds no embedded photo', async ($, on) => {
+  world(on, answer(DRAWING))
+  await draw($, { prompt: 'a ball' })
+  const ui = await $.ui.mount(row('desktop', { output: 'done' }))
+  const svg = (await ui.find({ type: 'Svg' }))!.props
+  expect(svg.width).toBe(648)
+  expect(svg.height).toBe(648)
+  expect(svg.source.includes('preserveAspectRatio="xMinYMin meet"')).toBe(true)
+  expect(/<image|data:/.test(svg.source)).toBe(false)
 })

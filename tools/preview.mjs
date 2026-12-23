@@ -1,20 +1,22 @@
-// Draws the card's SVGs in Chromium, light and dark, as a contact sheet: node preview.mjs
-import { readFileSync, mkdirSync } from 'node:fs'
+// The card in Chromium, light and dark, each drawing in a sandboxed frame that blocks embedded photos: node preview.mjs drawing.svg...
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dots, notice, picture, reveal } from '../hooks/card.ts'
+import { dots, picture, reveal, room } from '../hooks/card.ts'
+import { clean, finish } from '../hooks/detail.mjs'
+import { initWasm } from '../hooks/vendor/resvg.mjs'
 const { chromium } = createRequire(import.meta.url)('playwright')
-const S = { width: 480, height: 480 }, b64 = n => readFileSync(new URL(`./sample/sample-${n}.jpg`, import.meta.url)).toString('base64')
-const D = dots(S, 'Generating image…', 'Still painting…'), R = reveal(S, b64('reveal')), P = picture(S, b64('card'))
-console.log('characters', { dots: D.length, reveal: R.length, picture: P.length })
-const shots = [['dots', D, 800], ['dots', D, 2600], ['late', D, 21000], ['reveal', R, 120], ['reveal', R, 330], ['reveal', R, 560], ['picture', P, 0], ['stopped', notice(S, 'Stopped'), 0]]
-const page = await (await chromium.launch()).newPage({ viewport: { width: 2000, height: 2000 } })
-// One sandboxed frame each, as in the app: a drawing's styles must not reach its neighbours.
-const frame = svg => `<iframe sandbox="allow-same-origin" srcdoc="${('<style>body{margin:0}svg{display:block}</style>' + svg).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>`
-await page.setContent(['#ffffff', '#1f1e1d'].map(bg => `<div style="background:${bg};display:grid;grid-template-columns:repeat(4,480px);gap:16px;padding:16px">${shots.map(([, s]) => frame(s)).join('')}</div>`).join('') + '<style>body{margin:0}iframe{border:0;width:480px;height:480px}</style>')
-await Promise.all(page.frames().slice(1).map((f, i) => f.evaluate(t => {
-  const svg = document.querySelector('svg'); svg.pauseAnimations(); svg.setCurrentTime(t / 1000)
-  document.getAnimations().forEach(a => { a.pause(); a.currentTime = t })
-}, shots[i % shots.length][2])))
-mkdirSync(new URL('out/', import.meta.url), { recursive: true })
+await initWasm(readFileSync(new URL('../hooks/vendor/resvg.wasm', import.meta.url)))
+const S = { width: 648, height: 648 }, C = { width: 1024, height: 1024 }, shots = [[dots(S, 'Generating image…', 'Still painting…'), 2600]]
+for (const file of process.argv.slice(2)) {
+  const steps = finish({ svg: clean(readFileSync(file, 'utf8'), C), size: C, width: 1280, room: room(S) })
+  let step; do step = steps.next(); while (!step.done)
+  shots.push([reveal(S, C, step.value.art), 420], [picture(S, C, step.value.art), 0])
+}
+console.log('characters', shots.map(s => s[0].length))
+const page = await (await chromium.launch()).newPage({ viewport: { width: 664 * shots.length + 16, height: 1360 } })
+const head = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>body{margin:0}</style>'
+const frame = svg => `<iframe sandbox="allow-same-origin" srcdoc="${(head + svg).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>`
+await page.setContent(['#fff', '#1f1e1d'].map(bg => `<div style="background:${bg};display:flex;gap:16px;padding:16px">${shots.map(s => frame(s[0])).join('')}</div>`).join('') + '<style>body{margin:0}iframe{border:0;width:648px;height:648px;flex:none}</style>')
+await Promise.all(page.frames().slice(1).map((f, i) => f.evaluate(t => document.getAnimations().forEach(a => { a.pause(); a.currentTime = t }), shots[i % shots.length][1])))
 await page.screenshot({ path: new URL('out/card.png', import.meta.url).pathname })
 await page.context().browser().close()

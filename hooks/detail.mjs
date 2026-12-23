@@ -2,7 +2,6 @@
 // thousands of fine strokes that follow them are painted straight onto the pixels, which is quick.
 import { Resvg } from './vendor/resvg.mjs';
 import { zlibSync } from './vendor/fflate.js';
-import { encode } from './vendor/jpeg.js';
 function render(svg, width) {
     const engine = new Resvg(svg, { fitTo: { mode: 'width', value: width }, font: { loadSystemFonts: false } });
     const image = engine.render();
@@ -34,7 +33,8 @@ function blur(a, w, h, r) {
     return o;
 }
 /** Paints one soft-edged stroke, a curve through a control point, from radius `r0` to `r1`. */
-function stroke({ width: w, height: h, pixels: px }, x0, y0, cx, cy, x1, y1, r0, r1, red, green, blue, alpha) {
+function stroke({ width: w, height: h, pixels: px, ink }, x0, y0, cx, cy, x1, y1, r0, r1, red, green, blue, alpha) {
+    ink?.push([x0, y0, x1, y1, r0 + r1, red, green, blue, alpha]);
     const pad = Math.max(r0, r1) + 1;
     const left = Math.max(0, Math.floor(Math.min(x0, cx, x1) - pad)), right = Math.min(w - 1, Math.ceil(Math.max(x0, cx, x1) + pad));
     const top = Math.max(0, Math.floor(Math.min(y0, cy, y1) - pad)), bottom = Math.min(h - 1, Math.ceil(Math.max(y0, cy, y1) + pad));
@@ -145,7 +145,7 @@ function split(svg) {
 }
 const isClosed = (svg) => (svg.match(/<g\b[^>]*[^/]>|<g>/g) ?? []).length === (svg.match(/<\/g>/g) ?? []).length;
 /** The finished picture, in steps, so that a caller can rest between them. */
-export function* paint(svg, size, width) {
+export function* paint(svg, size, width, ink) {
     let { rest, crisp } = split(svg);
     if (!isClosed(rest))
         [rest, crisp] = [svg, undefined];
@@ -162,9 +162,11 @@ export function* paint(svg, size, width) {
     yield;
     const source = px.slice(), unit = width / size.width;
     if (svg.includes('data-finish="painted"')) {
+        out.ink = ink?.brush;
         brushwork(out, unit);
         yield;
     }
+    out.ink = ink?.hair;
     let left = 60000;
     for (const tag of rest.match(/<path\b[^>]*\sdata-fur="[^"]*"[^>]*>/g) ?? []) {
         if (left <= 0)
@@ -240,27 +242,53 @@ export function png({ width: w, height: h, pixels: px }) {
     }
     return out;
 }
-/** A JPEG as sharp as `most` base64 characters allow. */
-export function jpegWithin(image, most) {
-    for (let quality = 90; quality > 20; quality -= 8) {
-        const base64 = toBase64(encode({ data: image.pixels, width: image.width, height: image.height }, quality).data);
-        if (base64.length <= most)
-            return base64;
+const inner = (svg) => svg.slice(svg.indexOf('>') + 1, svg.lastIndexOf('</svg>'));
+/** The strongest strokes as vector lines, at most `room` characters: same colours together, laid in order. */
+function lines(ink, unit, room) {
+    for (let count = Math.min(ink.length, Math.floor(room / 15)); count > 50; count = Math.floor(count * 0.8)) {
+        const every = ink.length / count, wide = Math.min(1.9, Math.sqrt(every)), layers = 4;
+        let out = '';
+        for (let layer = 0; layer < layers; layer++) {
+            const groups = new Map();
+            for (let k = Math.floor((count * layer) / layers); k < Math.floor((count * (layer + 1)) / layers); k++) {
+                const [x0, y0, x1, y1, w, r, g, b] = ink[Math.floor(k * every)];
+                const color = '#' + [r, g, b].map(v => Math.min(15, Math.round(v / 17)).toString(16)).join('');
+                const size = Math.max(1, Math.round(((w * wide) / unit) * 0.8));
+                const key = `${color}" stroke-width="${size > 3 ? Math.round(size / 3) * 3 : size}`;
+                const X = Math.round(x0 / unit), Y = Math.round(y0 / unit);
+                groups.set(key, `${groups.get(key) ?? ''}M${X} ${Y}l${Math.round((x1 - x0) / unit)} ${Math.round((y1 - y0) / unit)}`);
+            }
+            for (const [key, d] of groups)
+                out += `<path stroke="${key}" d="${d}"/>`;
+        }
+        if (out.length <= room)
+            return `<g fill="none" stroke-linecap="round" stroke-opacity=".55">${out}</g>`;
     }
-    return undefined;
+    return '';
 }
-export const toBase64 = (bytes) => bytes.toBase64 ? bytes.toBase64() : Buffer.from(bytes).toString('base64');
-/** Paints a job and makes its three files, in steps, so that a caller can rest between them. */
-export function* finish({ svg, size, width, card, room }) {
-    let full = yield* paint(svg, size, width);
+/** The picture as pure vector, for the card: the drawing, as many strokes as fit, then the crisp parts. */
+export function vector(svg, size, room, brush = [], hair = [], unit = 1) {
+    let { rest, crisp } = split(svg);
+    if (!isClosed(rest))
+        [rest, crisp] = [svg, undefined];
+    const under = inner(rest), over = crisp ? inner(crisp.replace(/<defs\b[\s\S]*?<\/defs>/g, '')) : '';
+    const left = room - under.length - over.length - 700;
+    if (left < -700)
+        return undefined;
+    const strokes = left < 2000 ? '' : lines(brush, unit, hair.length ? left * 0.3 : left) + lines(hair, unit, left * 0.7);
+    return under + strokes + over;
+}
+/** Paints a job and makes its PNG and its card, in steps, so that a caller can rest between them. */
+export function* finish({ svg, size, width, room }) {
+    const ink = { brush: [], hair: [] };
+    let full = yield* paint(svg, size, width, ink);
+    yield;
+    const art = vector(svg, size, room, ink.brush, ink.hair, width / size.width);
     yield;
     let file = png(full);
     // One write from the mod holds at most 4 MiB.
     while (file.length > 4100000)
         file = png((full = resize(full, Math.round(full.width * 0.85))));
-    yield;
-    const reveal = jpegWithin(resize(full, card), room.reveal);
-    yield;
-    const sharp = jpegWithin(resize(full, Math.min(full.width, Math.round(card * 1.6))), room.card);
-    return { file, reveal, card: sharp };
+    return { file, art };
 }
+export const toBase64 = (bytes) => bytes.toBase64();

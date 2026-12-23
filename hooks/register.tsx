@@ -2,8 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { RULES, ask } from './artist'
-import { REVEAL_MS, dots, notice, picture, pictureRoom, reveal, revealRoom } from './card'
-import { clean, finish, toBase64 } from './detail.mjs'
+import { REVEAL_MS, dots, notice, picture, reveal, room } from './card'
+import { clean, finish, toBase64, vector } from './detail.mjs'
 import type { Finished, Job, Shape } from './detail.mjs'
 import { initWasm } from './vendor/resvg.mjs'
 
@@ -12,8 +12,8 @@ const MINUTE = 60_000
 
 type Aspect = 'square' | 'landscape' | 'portrait'
 const ASPECTS: Record<Aspect, { canvas: Shape; card: Shape; png: number; rows: number }> = {
-  square: { canvas: { width: 1024, height: 1024 }, card: { width: 480, height: 480 }, png: 1280, rows: 28 },
-  landscape: { canvas: { width: 1536, height: 1024 }, card: { width: 480, height: 320 }, png: 1536, rows: 19 },
+  square: { canvas: { width: 1024, height: 1024 }, card: { width: 648, height: 648 }, png: 1280, rows: 28 },
+  landscape: { canvas: { width: 1536, height: 1024 }, card: { width: 720, height: 480 }, png: 1536, rows: 19 },
   portrait: { canvas: { width: 1024, height: 1536 }, card: { width: 480, height: 720 }, png: 1024, rows: 42 },
 }
 const aspectOf = (input: unknown): Aspect => {
@@ -31,7 +31,7 @@ const FAILED = {
 } as const
 
 /** What a finished card is redrawn from, beside the pictures. */
-type Saved = { path: string; prompt: string; aspect: Aspect; svg: string; reveal: string; card: string }
+type Saved = { path: string; prompt: string; aspect: Aspect; svg: string; art?: string }
 
 const revealing = atom({ plugin: 'monet', key: 'revealing' } as const, [])
 const last = atom({ plugin: 'monet', key: 'last' } as const, '')
@@ -78,7 +78,7 @@ async function helper($: EngineInterface, job: Job, path: string, signal: AbortS
       continue
     }
     signal.throwIfAborted()
-    if (ran.exitCode === 0) return JSON.parse(ran.stdout) as Pick<Finished, 'reveal' | 'card'>
+    if (ran.exitCode === 0) return JSON.parse(ran.stdout) as Pick<Finished, 'art'>
     $.ui.log(`${runtime} helper failed: ${ran.stderr.slice(0, 300)}`, { to: 'debug' })
   }
   return undefined
@@ -154,7 +154,7 @@ export const register: Register = on => {
     if (!svg) return { deny: FAILED.broken }
 
     const path = await freeName($, name || prompt)
-    const job: Job = { svg, size: canvas, width, card: card.width, room: { reveal: revealRoom(card), card: pictureRoom(card) } }
+    const job: Job = { svg, size: canvas, width, room: room(card) }
     try {
       let done = await helper($, job, path, next.signal)
       if (!done) {
@@ -162,8 +162,8 @@ export const register: Register = on => {
         await $.fs.write(path, { base64: toBase64(small.file) }, { ifVersion: 0 })
         done = small
       }
-      if (!done.reveal || !done.card) return { deny: FAILED.broken }
-      const made: Saved = { path, prompt, aspect, svg, reveal: done.reveal, card: done.card }
+      if (!done.art) return { deny: FAILED.broken }
+      const made: Saved = { path, prompt, aspect, svg, art: done.art }
       await $.fs.write(`${await folder($)}/cards/${id.replace(/[^\w-]/g, '')}.json`, JSON.stringify(made))
     } catch (error) {
       if (next.signal.aborted) throw error
@@ -208,12 +208,21 @@ export const register: Register = on => {
       )
     }
 
-    const { Svg } = $.ui.resolve(e)
-    if (isRunning) return <Svg source={dots(card, label, 'Still painting…')} alt={label} isInteractive />
-    if (!made) return <Svg source={notice(card, sentence)} alt={sentence} isInteractive />
-    const isAppearing = (await read($, revealing)).includes(id)
+    const { Box, Svg } = $.ui.resolve(e)
+    const art = made && (made.art ?? vector(made.svg, ASPECTS[made.aspect].canvas, room(card)))
+    const isAppearing = art !== undefined && (await read($, revealing)).includes(id)
+    const canvas = ASPECTS[made?.aspect ?? 'square'].canvas
+    const [source, alt] = isRunning
+      ? [dots(card, label, 'Still painting…'), label]
+      : art === undefined
+        ? [notice(card, sentence), sentence]
+        : [(isAppearing ? reveal : picture)(card, canvas, art), made?.prompt ?? label]
+    // Left edge of the conversation, at a firm size. A phone fits the drawing to its own width.
+    const size = e.surface === 'mobile' ? {} : { width: card.width, height: card.height }
     return (
-      <Svg source={isAppearing ? reveal(card, made.reveal) : picture(card, made.card)} alt={made.prompt} isInteractive />
+      <Box width="100%" flexDirection="column" alignItems="flex-start">
+        <Svg source={source} alt={alt} {...size} isInteractive />
+      </Box>
     )
   })
 
